@@ -142,7 +142,7 @@ param snowflakeWarehouse string = 'COALESCE_WH'
 param snowflakeDatabase string = 'CONTOSO_DW'
 
 @description('pip requirement for airflow-provider-coalesce, which contoso_coalesce uses. A commit archive until the package is on PyPI; no spaces, since the image entrypoint splits _PIP_ADDITIONAL_REQUIREMENTS on them.')
-param coalesceProviderPackage string = 'https://github.com/kyletaylored/airflow-provider-coalesce/archive/b0bb3fa5cd8decdcf4dd514d48e1166c529271af.zip'
+param coalesceProviderPackage string = 'https://github.com/kyletaylored/airflow-provider-coalesce/archive/207ab93496dbe730dcbdbabd6cba9d433faa6659.zip'
 
 var suffix = uniqueString(subscription().subscriptionId, resourceGroup().id)
 // Resource tags = the resource group's tags (so ARM updates never strip tags a
