@@ -24,14 +24,20 @@ when the Coalesce demo is deployed (the ``coalesce_default`` connection set as
 from __future__ import annotations
 
 import os
+import time
 from datetime import datetime
 
 try:  # Airflow 3
-    from airflow.sdk import DAG
+    from airflow.sdk import DAG, task
 except ImportError:  # pragma: no cover - Airflow 2.x (local docker-compose stack)
+    from airflow.decorators import task
     from airflow.models.dag import DAG
 
 CONN_ID = "contoso_snowflake"
+# Long enough for snowflake_lineage_check's COMPLETE, which goes out a few seconds after the
+# task ends (the Snowflake provider looks its query up first), to reach Datadog before the DAG
+# run's COMPLETE.
+LINEAGE_SETTLE_SECONDS = 15
 
 LINEAGE_CHECK_SQL = """
 CREATE OR REPLACE TABLE CONTOSO_DW.MART.LINEAGE_CHECK AS
@@ -65,8 +71,14 @@ if os.environ.get("AIRFLOW_CONN_COALESCE_DEFAULT"):
             conn_id=CONN_ID,
             sql=LINEAGE_CHECK_SQL,
         )
+
+        @task
+        def let_lineage_arrive() -> None:
+            """Wait so the DAG run doesn't end until both tasks' COMPLETE events are sent."""
+            time.sleep(LINEAGE_SETTLE_SECONDS)
+
         # Data Jobs Monitoring keeps only the status and end time of a task's COMPLETE that
-        # arrives after its DAG run's COMPLETE, so the task's span loses its inputs and outputs.
-        # Run in parallel, the check finished first and the DAG run ended with this task. Running
-        # it afterwards ends the DAG run ~7 s later (docs/coalesce-lineage-test.md).
-        run >> check
+        # arrives after its DAG run's COMPLETE, so the span of whichever task ends the DAG run
+        # loses its inputs and outputs (docs/coalesce-lineage-test.md). The check runs after
+        # the Coalesce task, and this last task ends the DAG run after both, so neither is last.
+        run >> check >> let_lineage_arrive()
