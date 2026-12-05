@@ -59,6 +59,11 @@ if os.environ.get("AIRFLOW_CONN_COALESCE_DEFAULT"):
             snowflake_conn_id=CONN_ID,
             environment_id="{{ var.value.coalesce_environment_id }}",
             job_id="{{ var.value.coalesce_job_id }}",
+            # The deployment defaults operators to deferrable. When a deferred task resumes, Airflow
+            # sends a second START, and Data Jobs Monitoring ends the task's span there: the
+            # COMPLETE's inputs and outputs never reach it (the child jobs still do). Waiting in
+            # the worker keeps them, for the ~40 s a run takes.
+            deferrable=False,
         )
         SQLExecuteQueryOperator(
             task_id="snowflake_lineage_check",
