@@ -275,6 +275,8 @@ No extractor registration or Airflow settings are needed. Two things to get righ
 
 **What it shows.** Tested with a free Coalesce workspace and a Snowflake trial connected to Datadog Data Observability. Before the fix, `run_coalesce_customer_orders` had no datasets. After it, the task reports `RAW.CUSTOMERS` and `RAW.ORDERS` as inputs and `STAGING.STG_CUSTOMERS`, `STAGING.STG_ORDERS` and `MART.CUSTOMER_ORDERS` as outputs, with row counts, and Datadog's lineage for `MART.CUSTOMER_ORDERS` runs from the two `RAW` tables through the Airflow task. On the task alone, the steps inside the job aren't separate edges: the task writes the `STAGING` tables and `CUSTOMER_ORDERS` side by side. The per-node jobs (step 5) are what draw `RAW` → `STAGING` → `MART` step by step.
 
+**One thing to watch in Data Jobs Monitoring.** If a task's OpenLineage `COMPLETE` reaches Datadog after its DAG run's `COMPLETE`, the task's span keeps only the status and end time from it, and shows no inputs or outputs. A Coalesce task that's the last to finish in its DAG run can hit this, because it reads the lineage after the Coalesce run ends. `contoso_coalesce` avoids it by running `snowflake_lineage_check` after the Coalesce task ([details](docs/coalesce-lineage-test.md#what-to-look-for-in-datadog)).
+
 **Try it.** Set up Snowflake, the Coalesce job and this deployment's settings (`ENABLE_COALESCE_DEMO`) with [the Coalesce lineage test](docs/coalesce-lineage-test.md), then trigger `contoso_coalesce`.
 
 ---
