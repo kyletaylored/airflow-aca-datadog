@@ -44,6 +44,5 @@ def test_the_dag_uses_the_provider_operator(monkeypatch):
     assert run.snowflake_conn_id == "contoso_snowflake"
     assert run.environment_id == "{{ var.value.coalesce_environment_id }}"
     assert run.job_id == "{{ var.value.coalesce_job_id }}"
-    assert run.openlineage_mode == "task"
-    assert not run.deferrable
+    assert run.openlineage_mode == "both"
     assert run.downstream_task_ids == {"snowflake_lineage_check"}

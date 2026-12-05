@@ -59,19 +59,14 @@ if os.environ.get("AIRFLOW_CONN_COALESCE_DEFAULT"):
             snowflake_conn_id=CONN_ID,
             environment_id="{{ var.value.coalesce_environment_id }}",
             job_id="{{ var.value.coalesce_job_id }}",
-            # The task's span in Data Jobs Monitoring has kept only its START's attributes in
-            # every run of this operator, deferred or not and with or without child jobs, though
-            # its COMPLETE event carries the datasets. Under test (see below); "task" mode and
-            # not deferring keep this run comparable with the last one.
-            deferrable=False,
-            openlineage_mode="task",
         )
         check = SQLExecuteQueryOperator(
             task_id="snowflake_lineage_check",
             conn_id=CONN_ID,
             sql=LINEAGE_CHECK_SQL,
         )
-        # Test: in each empty-span run, the task's COMPLETE reached Datadog after (or with) the
-        # DAG run's COMPLETE, because the check finishes first and the DAG run ends as soon as
-        # this task does. Running the check after it makes the DAG run end ~7 s later.
+        # Data Jobs Monitoring keeps only the status and end time of a task's COMPLETE that
+        # arrives after its DAG run's COMPLETE, so the task's span loses its inputs and outputs.
+        # Run in parallel, the check finished first and the DAG run ended with this task. Running
+        # it afterwards ends the DAG run ~7 s later (docs/coalesce-lineage-test.md).
         run >> check
