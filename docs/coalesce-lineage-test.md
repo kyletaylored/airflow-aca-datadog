@@ -1,0 +1,100 @@
+# Coalesce lineage test
+
+A test bed for a common setup: Airflow starts Coalesce jobs, and Coalesce builds the tables in Snowflake. Datadog shows the Airflow tasks, but no lineage between them and the Snowflake tables. This optional DAG, `contoso_coalesce`, reproduces that with a free Coalesce workspace and a Snowflake trial, so a fix can be tested before it's recommended.
+
+It's separate from the [Postgres data pipeline](data-pipeline-demo.md) and changes nothing there.
+
+## Why the lineage is missing
+
+Airflow's OpenLineage provider reports tables only for a task that tells it about them. SQL operators do this by parsing the statements they run. A custom operator does it with `get_openlineage_facets_on_start` or `get_openlineage_facets_on_complete`, or through a registered extractor. An operator that only calls Coalesce's API has no SQL to parse: Coalesce runs the statements on its side. Its task events then have no `inputs` or `outputs`, and no error either, so nothing looks broken.
+
+`CoalesceRunOperator` ([`airflow/dags/contoso_coalesce/coalesce_run_operator.py`](../airflow/dags/contoso_coalesce/coalesce_run_operator.py)) works the same way: it calls `POST /scheduler/startRun` with the job, then polls `GET /scheduler/runStatus` until the run ends. As written, it reports no lineage.
+
+## What the DAG runs
+
+| Task | What it does | Lineage it reports |
+|---|---|---|
+| `run_coalesce_customer_orders` | Starts the Coalesce job and waits for it. The job builds `STAGING.STG_CUSTOMERS` and `STAGING.STG_ORDERS` from `RAW.CUSTOMERS` and `RAW.ORDERS`, then joins them into `MART.CUSTOMER_ORDERS`. | None |
+| `snowflake_lineage_check` | Runs one `CREATE TABLE … AS SELECT` through Airflow's Snowflake connection. | `RAW.ORDERS` → `MART.LINEAGE_CHECK`, named the way OpenLineage names Snowflake tables: namespace `snowflake://<orgname>-<accountname>`, name `CONTOSO_DW.<SCHEMA>.<TABLE>` |
+
+The second task shows the dataset names a fix has to match, using the same connection.
+
+The DAG is manual-only, to save trial credits and Coalesce's monthly allowance. Set `AIRFLOW_COALESCE_SCHEDULE` on the Airflow apps to schedule it.
+
+## Set it up
+
+### 1. Snowflake
+
+In a Snowflake trial, as `ACCOUNTADMIN`, create a warehouse, the database, a role and a key-pair service user. Generate the key first:
+
+```bash
+mkdir -p ~/.snowflake/contoso-coalesce && cd ~/.snowflake/contoso-coalesce
+openssl genrsa 2048 | openssl pkcs8 -topk8 -inform PEM -nocrypt -out coalesce_rsa_key.p8
+openssl rsa -in coalesce_rsa_key.p8 -pubout | grep -v "PUBLIC KEY" | tr -d '\n'
+```
+
+Then, in a Snowsight SQL file, paste this with the public key in place of `<public key>` and use **Run All** (⌘⇧↵): the plain Run button runs only the statement under the cursor.
+
+```sql
+USE ROLE ACCOUNTADMIN;
+CREATE WAREHOUSE IF NOT EXISTS COALESCE_WH
+  WAREHOUSE_SIZE = XSMALL AUTO_SUSPEND = 60 AUTO_RESUME = TRUE INITIALLY_SUSPENDED = TRUE;
+CREATE DATABASE IF NOT EXISTS CONTOSO_DW;
+CREATE SCHEMA IF NOT EXISTS CONTOSO_DW.RAW;
+CREATE SCHEMA IF NOT EXISTS CONTOSO_DW.STAGING;
+CREATE SCHEMA IF NOT EXISTS CONTOSO_DW.MART;
+CREATE OR REPLACE TABLE CONTOSO_DW.RAW.CUSTOMERS AS
+  SELECT * FROM SNOWFLAKE_SAMPLE_DATA.TPCH_SF1.CUSTOMER LIMIT 10000;
+CREATE OR REPLACE TABLE CONTOSO_DW.RAW.ORDERS AS
+  SELECT * FROM SNOWFLAKE_SAMPLE_DATA.TPCH_SF1.ORDERS
+  WHERE O_CUSTKEY IN (SELECT C_CUSTKEY FROM CONTOSO_DW.RAW.CUSTOMERS);
+CREATE ROLE IF NOT EXISTS COALESCE_ROLE;
+GRANT ROLE COALESCE_ROLE TO ROLE SYSADMIN;
+GRANT USAGE, OPERATE ON WAREHOUSE COALESCE_WH TO ROLE COALESCE_ROLE;
+GRANT USAGE ON DATABASE CONTOSO_DW TO ROLE COALESCE_ROLE;
+GRANT USAGE ON SCHEMA CONTOSO_DW.RAW TO ROLE COALESCE_ROLE;
+GRANT SELECT ON ALL TABLES IN SCHEMA CONTOSO_DW.RAW TO ROLE COALESCE_ROLE;
+GRANT SELECT ON FUTURE TABLES IN SCHEMA CONTOSO_DW.RAW TO ROLE COALESCE_ROLE;
+GRANT ALL ON SCHEMA CONTOSO_DW.STAGING TO ROLE COALESCE_ROLE;
+GRANT ALL ON SCHEMA CONTOSO_DW.MART TO ROLE COALESCE_ROLE;
+CREATE USER IF NOT EXISTS COALESCE_SVC
+  TYPE = SERVICE DEFAULT_ROLE = COALESCE_ROLE DEFAULT_WAREHOUSE = COALESCE_WH
+  RSA_PUBLIC_KEY = '<public key>';
+GRANT ROLE COALESCE_ROLE TO USER COALESCE_SVC;
+SELECT LOWER(CURRENT_ORGANIZATION_NAME() || '-' || CURRENT_ACCOUNT_NAME()) AS account_identifier;
+```
+
+The last statement prints the account identifier (`SNOWFLAKE_ACCOUNT` below).
+
+### 2. Coalesce
+
+In a Coalesce workspace:
+
+1. Connect it to Snowflake with the account identifier, key-pair auth, user `COALESCE_SVC`, role `COALESCE_ROLE` and warehouse `COALESCE_WH`.
+2. Add storage locations `RAW`, `STAGING` and `MART`, each mapped to the `CONTOSO_DW` schema of the same name, with `STAGING` as the default (the role can only read `RAW`).
+3. Add `RAW.CUSTOMERS` and `RAW.ORDERS` as sources, a Stage node on each, and a Stage node in `MART` that joins them on `"STG_CUSTOMERS"."C_CUSTKEY" = "STG_ORDERS"."O_CUSTKEY"`. Create and run each.
+4. Create a job with include selector `+{ location: MART name: CUSTOMER_ORDERS }`.
+5. Connect a Git repo (Coalesce deploys from commits), create an environment with the same connection and storage mappings, commit (the environment's mappings are part of the commit), and deploy that commit to it. Run the job there once.
+6. Generate an API token: **Deploy → Generate Access Token**.
+
+The environment and job IDs show in the Deploy page's URL: `deploy?environment=2#env-2_job-1` is environment `2`, job `1`.
+
+### 3. This deployment
+
+```bash
+read -rs "TOK?Coalesce token: " && azd env set COALESCE_API_TOKEN "$TOK" && unset TOK
+azd env set SNOWFLAKE_PRIVATE_KEY "$(base64 < ~/.snowflake/contoso-coalesce/coalesce_rsa_key.p8 | tr -d '\n')"
+azd env set SNOWFLAKE_ACCOUNT <orgname-accountname>
+azd env set COALESCE_ENVIRONMENT_ID <environment id>
+azd env set COALESCE_JOB_ID <job id>
+azd env set ENABLE_COALESCE_DEMO true
+azd provision
+```
+
+For [continuous deployment](continuous-deployment.md), copy the same settings to the GitHub `azure` environment: the two secrets `COALESCE_API_TOKEN` and `SNOWFLAKE_PRIVATE_KEY`, and the variables `ENABLE_COALESCE_DEMO`, `SNOWFLAKE_ACCOUNT`, `COALESCE_ENVIRONMENT_ID` and `COALESCE_JOB_ID` (plus `COALESCE_BASE_URL` if the Coalesce org isn't on `app.coalescesoftware.io`).
+
+The Airflow apps get the token as the Variable `coalesce_api_token`, the IDs as `coalesce_environment_id` and `coalesce_job_id`, and the Snowflake connection `contoso_snowflake`, which holds the key. Coalesce's `startRun` needs the key too: the job runs with the credentials the caller sends.
+
+## What to look for in Datadog
+
+In Data Jobs Monitoring, the `contoso_coalesce` DAG's `run_coalesce_customer_orders` task completes but has no datasets. `snowflake_lineage_check` has `RAW.ORDERS` as its input and `MART.LINEAGE_CHECK` as its output. Datadog links those to its own Snowflake tables only when its Snowflake integration has the same account, so connect the trial account to Datadog to see the tables joined up.

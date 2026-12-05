@@ -105,6 +105,42 @@ param metabaseImage string = 'metabase/metabase:v0.65.4.4'
 @description('Postgres max_connections. Empty leaves the server\'s value as it is. Standard_B1ms can\'t go above 50; Metabase on Standard_B2s needs 200.')
 param postgresMaxConnections string = ''
 
+@description('Add the contoso_coalesce DAG: Airflow starts a Coalesce job that builds tables in Snowflake, the way a team using Coalesce\'s API would (docs/coalesce-lineage-test.md). Separate from the Postgres pipeline. Needs coalesceApiToken, snowflakeAccount and snowflakePrivateKey.')
+@allowed([ 'true', 'false' ])
+param enableCoalesceDemo string = 'false'
+
+@secure()
+@description('Coalesce API token (Deploy > Generate Access Token in Coalesce). Required when enableCoalesceDemo is true.')
+param coalesceApiToken string = ''
+
+@description('Coalesce app URL for the API. Coalesce has regional hosts; app.coalescesoftware.io is us-central1.')
+param coalesceBaseUrl string = 'https://app.coalescesoftware.io'
+
+@description('Coalesce environment ID the job runs in.')
+param coalesceEnvironmentId string = ''
+
+@description('Coalesce job ID that contoso_coalesce starts.')
+param coalesceJobId string = ''
+
+@description('Snowflake account identifier, orgname-accountname (SELECT CURRENT_ORGANIZATION_NAME() || \'-\' || CURRENT_ACCOUNT_NAME()). OpenLineage names Snowflake tables snowflake://<this>.')
+param snowflakeAccount string = ''
+
+@secure()
+@description('Base64 of the Snowflake service user\'s unencrypted PKCS#8 private key (set via: azd env set SNOWFLAKE_PRIVATE_KEY "$(base64 < key.p8 | tr -d \'\\n\')"). Coalesce runs the job with it, and Airflow\'s Snowflake connection uses it. Required when enableCoalesceDemo is true.')
+param snowflakePrivateKey string = ''
+
+@description('Snowflake service user for Coalesce and Airflow.')
+param snowflakeUser string = 'COALESCE_SVC'
+
+@description('Snowflake role for that user.')
+param snowflakeRole string = 'COALESCE_ROLE'
+
+@description('Snowflake warehouse for that user.')
+param snowflakeWarehouse string = 'COALESCE_WH'
+
+@description('Snowflake database Coalesce builds in.')
+param snowflakeDatabase string = 'CONTOSO_DW'
+
 var suffix = uniqueString(subscription().subscriptionId, resourceGroup().id)
 // Resource tags = the resource group's tags (so ARM updates never strip tags a
 // tag-inheritance policy added) + any RESOURCE_TAGS pairs.
@@ -157,6 +193,23 @@ var dwConn = 'postgresql://${postgresAdminUser}:${postgresAdminPassword}@${postg
 var enableMb = enablePipeline && enableMetabase == 'true' && !empty(metabasePostgresPassword)
 var mbDatabaseName = 'metabase'
 var mbDbUri = 'postgres://${postgres.properties.fullyQualifiedDomainName}:5432/${mbDatabaseName}?user=metabase&password=${metabasePostgresPassword}&sslmode=require'
+// Coalesce on Snowflake (optional, independent of the Postgres pipeline). The
+// Airflow connection "contoso_snowflake" holds the key: the Snowflake provider
+// reads base64 private_key_content, and CoalesceRunOperator decodes it to the PEM
+// that Coalesce's startRun takes.
+var enableCoalesce = enableCoalesceDemo == 'true' && !empty(coalesceApiToken) && !empty(snowflakeAccount) && !empty(snowflakePrivateKey)
+var snowflakeConn = string({
+  conn_type: 'snowflake'
+  login: snowflakeUser
+  schema: 'STAGING'
+  extra: {
+    account: snowflakeAccount
+    warehouse: snowflakeWarehouse
+    database: snowflakeDatabase
+    role: snowflakeRole
+    private_key_content: snowflakePrivateKey
+  }
+})
 
 // --- Observability -----------------------------------------------------------
 
@@ -397,7 +450,17 @@ var airflowEnv = [
   { name: 'AIRFLOW_DEMO_SCHEDULE', value: demoDagSchedule }
   ...datadogEnvVars
   ...pipelineEnvVars
+  ...coalesceEnvVars
 ]
+
+// contoso_coalesce exists only when these are set.
+var coalesceEnvVars = enableCoalesce ? [
+  { name: 'AIRFLOW_CONN_CONTOSO_SNOWFLAKE', secretRef: 'contoso-snowflake-conn' }
+  { name: 'AIRFLOW_VAR_COALESCE_API_TOKEN', secretRef: 'coalesce-api-token' }
+  { name: 'AIRFLOW_VAR_COALESCE_BASE_URL', value: coalesceBaseUrl }
+  { name: 'AIRFLOW_VAR_COALESCE_ENVIRONMENT_ID', value: coalesceEnvironmentId }
+  { name: 'AIRFLOW_VAR_COALESCE_JOB_ID', value: coalesceJobId }
+] : []
 
 // contoso_dw_bootstrap and contoso_orders exist only when these are set.
 var pipelineEnvVars = concat(enablePipeline ? [
@@ -501,7 +564,11 @@ var airflowSecrets = concat(
     { name: 'dd-postgres-password', value: datadogPostgresPassword }
   ] : [],
   enableStream ? [ { name: 'landing-conn', value: landingConn } ] : [],
-  enableMb ? [ { name: 'mb-postgres-password', value: metabasePostgresPassword } ] : []
+  enableMb ? [ { name: 'mb-postgres-password', value: metabasePostgresPassword } ] : [],
+  enableCoalesce ? [
+    { name: 'contoso-snowflake-conn', value: snowflakeConn }
+    { name: 'coalesce-api-token', value: coalesceApiToken }
+  ] : []
 )
 
 var sharedVolumes = [
@@ -1019,6 +1086,7 @@ output datadogEnabled bool = enableDatadog
 output dataPipelineEnabled bool = enablePipeline
 output postgresServerName string = postgres.name
 output orderStreamEnabled bool = enableStream
+output coalesceDemoEnabled bool = enableCoalesce
 output metabaseUrl string = enableMb ? 'https://${metabase!.properties.configuration.ingress.fqdn}' : ''
 // If assignJobsRole=false, an admin (Owner/User Access Administrator) grants the
 // role afterward by running this exact command:

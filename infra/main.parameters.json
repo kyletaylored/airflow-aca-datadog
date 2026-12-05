@@ -74,6 +74,27 @@
     "postgresMaxConnections": {
       "value": "${POSTGRES_MAX_CONNECTIONS}"
     },
+    "enableCoalesceDemo": {
+      "value": "${ENABLE_COALESCE_DEMO=false}"
+    },
+    "coalesceApiToken": {
+      "value": "${COALESCE_API_TOKEN}"
+    },
+    "coalesceBaseUrl": {
+      "value": "${COALESCE_BASE_URL=https://app.coalescesoftware.io}"
+    },
+    "coalesceEnvironmentId": {
+      "value": "${COALESCE_ENVIRONMENT_ID}"
+    },
+    "coalesceJobId": {
+      "value": "${COALESCE_JOB_ID}"
+    },
+    "snowflakeAccount": {
+      "value": "${SNOWFLAKE_ACCOUNT}"
+    },
+    "snowflakePrivateKey": {
+      "value": "${SNOWFLAKE_PRIVATE_KEY}"
+    },
     "gitRepositoryUrl": {
       "value": "${GIT_REPOSITORY_URL}"
     },
