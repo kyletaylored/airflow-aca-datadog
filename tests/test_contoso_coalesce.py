@@ -46,3 +46,4 @@ def test_the_dag_uses_the_provider_operator(monkeypatch):
     assert run.job_id == "{{ var.value.coalesce_job_id }}"
     assert run.openlineage_mode == "task"
     assert not run.deferrable
+    assert run.downstream_task_ids == {"snowflake_lineage_check"}
