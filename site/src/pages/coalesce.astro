@@ -1,0 +1,166 @@
+---
+// Coalesce on Snowflake, started from Airflow: why Datadog shows no lineage for the task,
+// and the operator method that fixes it. Tested in the demo with a Coalesce workspace and a
+// Snowflake trial (docs/coalesce-lineage-test.md); the figures are from those runs.
+import { Text } from "@datadog/druids/typography/Text";
+import Diagram from "../components/Diagram.astro";
+import Rich from "../components/Rich.astro";
+import type { FlowEdge, FlowNode } from "../components/FlowDiagram.tsx";
+import Base from "../layouts/Base.astro";
+import { sourceUrl } from "../data/config";
+import { href } from "../lib/site";
+
+const beforeNodes: FlowNode[] = [
+  { id: "dag", label: "Airflow DAG", sub: "contoso_coalesce", x: 0, y: 90, tone: "control", detail: { text: "Airflow schedules the run and sends an OpenLineage event for each task to Datadog." } },
+  { id: "task", label: "run_coalesce_customer_orders", sub: "no inputs, no outputs", x: 250, y: 90, tone: "warn", width: 230, detail: { text: "The task calls Coalesce's API and waits. Its OpenLineage event says COMPLETE, with no datasets and no error, so nothing looks broken." } },
+  { id: "coalesce", label: "Coalesce job", sub: "runs the SQL", x: 560, y: 90, tone: "process", detail: { text: "Coalesce builds the tables in Snowflake. Airflow never sees the statements, so its OpenLineage provider has nothing to read tables from." } },
+  { id: "raw", label: "RAW tables", sub: "Snowflake", x: 820, y: 0, tone: "bronze", detail: { text: "Datadog's Snowflake integration knows these tables, but nothing connects them to the Airflow task." } },
+  { id: "mart", label: "STAGING and MART", sub: "Snowflake", x: 820, y: 180, tone: "gold", detail: { text: "The tables the job builds. In Datadog they have no upstream job." } },
+];
+const beforeEdges: FlowEdge[] = [
+  { from: "dag", to: "task" },
+  { from: "task", to: "coalesce", label: "startRun", dashed: true },
+  { from: "coalesce", to: "raw", label: "reads", dashed: true },
+  { from: "coalesce", to: "mart", label: "builds", dashed: true },
+];
+
+const afterNodes: FlowNode[] = [
+  { id: "orders", label: "RAW.ORDERS", sub: "Snowflake", x: 0, y: 0, tone: "bronze", detail: { text: "An input: a node the job's tables depend on, which the job doesn't build." } },
+  { id: "customers", label: "RAW.CUSTOMERS", sub: "Snowflake", x: 0, y: 170, tone: "bronze", detail: { text: "An input, found the same way." } },
+  { id: "task", label: "run_coalesce_customer_orders", sub: "Airflow task", x: 280, y: 85, tone: "control", width: 230, detail: { text: "The same task, now reporting the tables Coalesce read and built. Datadog joins them to the tables its Snowflake integration crawls, because the names match." } },
+  { id: "stg", label: "STAGING.STG_*", sub: "10,000 and 100,057 rows", x: 600, y: 0, tone: "silver", detail: { text: "Outputs, with the rows each node inserted as an outputStatistics facet." } },
+  { id: "mart", label: "MART.CUSTOMER_ORDERS", sub: "100,057 rows", x: 600, y: 170, tone: "gold", width: 210, detail: { text: "An output. Its lineage in Datadog now starts at the two RAW tables." } },
+];
+const afterEdges: FlowEdge[] = [
+  { from: "orders", to: "task" },
+  { from: "customers", to: "task" },
+  { from: "task", to: "stg" },
+  { from: "task", to: "mart" },
+];
+
+const steps: [string, string][] = [
+  ["Keep the run's ID", "In execute, save the runCounter that POST /scheduler/startRun returns. It is the run's ID in Coalesce's other APIs."],
+  ["Read the run's nodes", "GET /api/v1/runs/{runID}/results lists every node in the run, with its state and the rows each query inserted."],
+  ["Read the environment's graph", "GET /api/v1/environments/{environmentID}/nodes?detail=true, paged with startingFrom, gives each node's database, schema and table, and its dependencies by storage location and node name."],
+  ["Split inputs from outputs", "The outputs are the run's non-Source nodes that completed. The inputs are the nodes those depend on, less the outputs themselves."],
+  ["Name them like the Snowflake provider", "Namespace snowflake://<orgname>-<accountname>, which the run records in its userCredentials, and name DATABASE.SCHEMA.TABLE as Coalesce quotes it. A Stage node has no table field; its table is named after the node."],
+];
+
+const pitfalls: [string, string][] = [
+  ["Stage tables", "The API returns table only for Source nodes. Building the name from table alone gives names like CONTOSO_DW.STAGING.None for every table the job builds."],
+  ["Case", "Don't upper-case the names. Coalesce quotes identifiers in its SQL, so the names it returns are already exactly how Snowflake stores them."],
+  ["Account", "The namespace must be the account Datadog's Snowflake integration is connected to, in orgname-accountname form. If another tool names the account differently, add it as a custom alias URL in the integration."],
+  ["Steps inside a job", "The task reads RAW and writes STAGING and MART, so Datadog draws the STAGING tables as outputs of the task rather than as inputs of CUSTOMER_ORDERS. Showing each node as its own step needs an OpenLineage job per Coalesce node."],
+];
+
+const method = `def get_openlineage_facets_on_complete(self, task_instance):
+    from airflow.providers.openlineage.extractors import OperatorLineage
+    from openlineage.client.event_v2 import Dataset, OutputDataset
+
+    lineage = coalesce_api.run_lineage(
+        session, self.base_url, token, self.environment_id, self.run_counter
+    )
+    ns = f"snowflake://{lineage['account'].lower()}"
+    return OperatorLineage(
+        inputs=[Dataset(namespace=ns, name=n) for n in lineage["inputs"]],
+        outputs=[OutputDataset(namespace=ns, name=t["name"]) for t in lineage["outputs"]],
+    )`;
+
+const before = `"run": { "status": "COMPLETE" },
+"inputs": [],
+"outputs": []`;
+
+const after = `"inputs": [
+  { "namespace": "snowflake://myorg-myaccount", "name": "CONTOSO_DW.RAW.CUSTOMERS" },
+  { "namespace": "snowflake://myorg-myaccount", "name": "CONTOSO_DW.RAW.ORDERS" }
+],
+"outputs": [
+  { "name": "CONTOSO_DW.STAGING.STG_ORDERS",    "outputStatistics": { "rowCount": 100057 } },
+  { "name": "CONTOSO_DW.STAGING.STG_CUSTOMERS", "outputStatistics": { "rowCount": 10000 } },
+  { "name": "CONTOSO_DW.MART.CUSTOMER_ORDERS",  "outputStatistics": { "rowCount": 100057 } }
+]`;
+---
+
+<Base
+  title="Coalesce lineage"
+  description="Airflow starts a Coalesce job that builds tables in Snowflake, and Datadog shows the task with no lineage. Why that happens, and the operator method that connects the task to its Snowflake tables."
+>
+  <a class="back-link" href={href()}>← All modules</a>
+  <article class="concept">
+    <header class="hero hero-compact">
+      <Text as="p" size="sm" variant="tertiary" weight="bold" textTransform="uppercase">Integration guide</Text>
+      <Text as="h1" size="xxl" weight="bold">Coalesce lineage</Text>
+      <Text as="p" size="lg" variant="secondary" className="lede">
+        Many teams build their Snowflake models in Coalesce and use Airflow to start the Coalesce jobs. Datadog shows those Airflow tasks, but no lineage between them and the Snowflake tables they build. This guide explains why, and shows a small operator change that fixes it. It was tested in this demo with a free Coalesce workspace and a Snowflake trial.
+      </Text>
+    </header>
+
+    <section class="lesson">
+      <Text as="h2" size="lg" weight="bold">The problem</Text>
+      <Text as="p">
+        Airflow's OpenLineage provider reports tables only for a task that tells it about them. SQL operators do so by parsing the statements they run. An operator that starts a Coalesce job through Coalesce's API has no statements to parse, because Coalesce runs the SQL itself. The task's events reach Datadog with no inputs, no outputs and no error.
+      </Text>
+      <Diagram nodes={beforeNodes} edges={beforeEdges} height={320} initial="task" hint="Select a box for what Datadog sees there." caption="Before: the task is connected to its DAG, and to nothing in Snowflake." />
+      <figure class="example">
+        <figcaption>The task's OpenLineage event, before the fix</figcaption>
+        <pre><code>{before}</code></pre>
+      </figure>
+      <Text as="p" size="sm" variant="secondary">
+        Nothing fails, so nothing alerts. The tell is a Coalesce task in Data Jobs Monitoring with no datasets, next to SQL tasks that have them.
+      </Text>
+    </section>
+
+    <section class="lesson">
+      <Text as="h2" size="lg" weight="bold">The fix: ask Coalesce</Text>
+      <Text as="p">
+        OpenLineage calls get_openlineage_facets_on_complete on any operator that defines it, after the task succeeds. Coalesce already knows which tables a run read and built, so the method asks it:
+      </Text>
+      <dl class="benefits">
+        {steps.map(([name, what]) => <><dt>{name}</dt><dd><Rich text={what} /></dd></>)}
+      </dl>
+      <figure class="example">
+        <figcaption>The method, shortened. The full version is in <a href={sourceUrl("airflow/dags/contoso_coalesce/coalesce_run_operator.py")}>coalesce_run_operator.py</a> and <a href={sourceUrl("airflow/dags/contoso_coalesce/coalesce_api.py")}>coalesce_api.py</a></figcaption>
+        <pre><code>{method}</code></pre>
+      </figure>
+      <Text as="p" size="sm" variant="secondary">
+        It adds three or so API calls per run, after the run has finished. No DAG changes, no extractor registration and no Airflow configuration are needed.
+      </Text>
+    </section>
+
+    <section class="lesson">
+      <Text as="h2" size="lg" weight="bold">What Datadog shows</Text>
+      <Diagram nodes={afterNodes} edges={afterEdges} height={320} initial="task" hint="Select a box for where it comes from." caption="After: Datadog's lineage for MART.CUSTOMER_ORDERS, from the demo's Data Observability catalog." />
+      <figure class="example">
+        <figcaption>The same task's OpenLineage event, after the fix</figcaption>
+        <pre><code>{after}</code></pre>
+      </figure>
+      <Text as="p">
+        The datasets join the tables Datadog's Snowflake integration crawls, because the names match: same account, same database, schema and table. No aliases were needed.
+      </Text>
+    </section>
+
+    <section class="lesson">
+      <Text as="h2" size="lg" weight="bold">Things to check</Text>
+      <dl class="benefits">
+        {pitfalls.map(([name, what]) => <><dt>{name}</dt><dd><Rich text={what} /></dd></>)}
+      </dl>
+    </section>
+
+    <section class="lesson">
+      <Text as="h2" size="lg" weight="bold">Try it in the demo</Text>
+      <Text as="p">
+        The optional contoso_coalesce DAG runs this end to end. It needs a Coalesce workspace (the free tier is enough) on a Snowflake account (a 30-day trial is enough), with the Snowflake account connected to Datadog Data Observability.
+      </Text>
+      <ol class="ticks">
+        <li>Follow <a href={sourceUrl("docs/coalesce-lineage-test.md")}>the Coalesce lineage test</a> to set up Snowflake, the Coalesce pipeline and job, and this deployment's settings (ENABLE_COALESCE_DEMO).</li>
+        <li>Trigger contoso_coalesce. It is manual-only, to save trial credits.</li>
+        <li>In Data Jobs Monitoring, open run_coalesce_customer_orders: it lists the two RAW tables as inputs and the three built tables as outputs. snowflake_lineage_check, a plain SQL task, shows the names a fix has to match.</li>
+      </ol>
+    </section>
+
+    <nav class="pager" aria-label="Other modules">
+      <a href={href("resource-limit/")}>← A resource limit</a>
+      <a href={href("concepts/")}>The concept lessons →</a>
+    </nav>
+  </article>
+</Base>
