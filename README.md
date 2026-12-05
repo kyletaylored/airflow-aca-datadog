@@ -249,11 +249,32 @@ The sample ACA Job sends no OpenTelemetry. ACA injects the endpoint into it too,
 | `contoso_sales` | The main demo. Fans out one ACA Job run per store, gates on every store reporting, then rolls up a company total. Each job run reports its own lineage, so DJM shows the store runs nested under their tasks and lineage from each store's sales dataset into the total. The tasks report the same datasets, so the DAG's node in the lineage graph connects to them. Trigger with `{"chaos": true}` to make one store fail once and recover on retry. |
 | `contoso_orders` | Optional, with a one-time `contoso_dw_bootstrap` DAG that creates its tables. A Postgres medallion (`raw` → `staging` → `marts`) built with SQL tasks, so OpenLineage reports table-level lineage and Data Observability monitors the same tables. With the optional order stream, it loads orders that a storefront sent through Event Hubs, so lineage starts at the Kafka topic. See [the data pipeline demo](docs/data-pipeline-demo.md), which also has the Contoso team's story and five demo scenarios. |
 | `contoso_schema_flip` | Optional, with `contoso_orders`. Adds a `promo_code` column to `raw.orders` at 00:00, 06:00, 12:00 and 18:00 UTC and drops it 2 hours later, so Data Observability's schema monitors alert and recover four times a day without a manual run. |
-| `contoso_coalesce` | Optional, separate from the Postgres pipeline. Starts a Coalesce job that builds tables in Snowflake through Coalesce's API, the way a team using Coalesce would. Coalesce runs the SQL, so the task reports no tables to OpenLineage: a test bed for getting that lineage into Datadog. Manual-only. See [the Coalesce lineage test](docs/coalesce-lineage-test.md). |
+| `contoso_coalesce` | Optional, separate from the Postgres pipeline. Starts a Coalesce job that builds tables in Snowflake through Coalesce's API, the way a team using Coalesce would, and reports the tables the job read and built to OpenLineage. Manual-only. See [Coalesce lineage](#coalesce-lineage) below. |
 
 `contoso_sales` runs every 5 minutes by default (`DEMO_DAG_SCHEDULE`), so Datadog has data shortly after the deploy. `contoso_orders` runs every 15 minutes, and, with `contoso_schema_flip`, exists only when the data pipeline is turned on (`ENABLE_DATA_PIPELINE=true`).
 
 The [persona site](https://kyletaylored.com/airflow-aca-datadog/) teaches the same pipeline by role: one module for each of the five people who run it, with the problem in their part and the Datadog tools that find the cause. Its source is in [`site/`](site/).
+
+---
+
+## Coalesce lineage
+
+Teams that build Snowflake models in [Coalesce](https://coalesce.io) often start the Coalesce jobs from Airflow. Datadog then shows the Airflow tasks, but no lineage between them and the Snowflake tables they build. The optional `contoso_coalesce` DAG reproduces that setup and fixes it. The [Coalesce lineage guide](https://kyletaylored.com/airflow-aca-datadog/coalesce/) on the persona site covers the same ground with diagrams, for sharing.
+
+**Why it happens.** Airflow's OpenLineage provider reports tables only for a task that tells it about them. SQL operators parse the statements they run; an operator that calls Coalesce's `startRun` API has none to parse, because Coalesce runs the SQL. Its task events reach Datadog as `COMPLETE`, with no `inputs`, no `outputs` and no error, so nothing looks broken.
+
+**The fix.** Define `get_openlineage_facets_on_complete` on the operator, which OpenLineage calls after the task succeeds, and ask Coalesce which tables the run touched ([`coalesce_run_operator.py`](airflow/dags/contoso_coalesce/coalesce_run_operator.py), [`coalesce_api.py`](airflow/dags/contoso_coalesce/coalesce_api.py)):
+
+1. In `execute`, keep the `runCounter` that `POST /scheduler/startRun` returns. It's the run's ID in Coalesce's other APIs.
+2. `GET /api/v1/runs/{runID}/results` lists the run's nodes, their state and the rows each query inserted.
+3. `GET /api/v1/environments/{environmentID}/nodes?detail=true` (paged with `startingFrom`) gives each node's database, schema and table, and its dependencies.
+4. Report the run's completed non-Source nodes as outputs, and the nodes they depend on (less the outputs) as inputs. Name them like the Snowflake provider does: `snowflake://<orgname>-<accountname>` (the run records the account in `userCredentials.snowflakeAccount`) and `DATABASE.SCHEMA.TABLE` as Coalesce quotes it.
+
+No DAG changes, extractor registration or Airflow settings are needed. Two things to get right: a Stage node has no `table` field (its table is named after the node), and the names shouldn't be upper-cased, because Coalesce already returns them as Snowflake stores them.
+
+**What it shows.** Tested with a free Coalesce workspace and a Snowflake trial connected to Datadog Data Observability. Before the fix, `run_coalesce_customer_orders` had no datasets. After it, the task reports `RAW.CUSTOMERS` and `RAW.ORDERS` as inputs and `STAGING.STG_CUSTOMERS`, `STAGING.STG_ORDERS` and `MART.CUSTOMER_ORDERS` as outputs, with row counts, and Datadog's lineage for `MART.CUSTOMER_ORDERS` runs from the two `RAW` tables through the Airflow task. The steps inside a job aren't separate edges: the task writes the `STAGING` tables and `CUSTOMER_ORDERS` side by side.
+
+**Try it.** Set up Snowflake, the Coalesce job and this deployment's settings (`ENABLE_COALESCE_DEMO`) with [the Coalesce lineage test](docs/coalesce-lineage-test.md), then trigger `contoso_coalesce`.
 
 ---
 

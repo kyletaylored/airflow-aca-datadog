@@ -68,6 +68,16 @@ import { href } from "../lib/site";
 
   <section class="callout-band">
     <div>
+      <Text as="h2" size="lg" weight="bold">Coalesce lineage</Text>
+      <Text as="p" variant="secondary">
+        Airflow starts a Coalesce job that builds tables in Snowflake, and Datadog shows the task with no lineage. Why that happens, and the operator method that connects the task to its Snowflake tables, tested end to end in this demo.
+      </Text>
+    </div>
+    <a class="button-link" href={href("coalesce/")}>Read the guide</a>
+  </section>
+
+  <section class="callout-band">
+    <div>
       <Text as="h2" size="lg" weight="bold">Data engineering concepts</Text>
       <Text as="p" variant="secondary">
         The terms observability and data engineering share, the rationale for distributed pipelines, the medallion architecture, the data tool landscape grouped by function, and how lineage events differ from traces.
