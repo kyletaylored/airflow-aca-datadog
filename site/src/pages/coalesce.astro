@@ -50,20 +50,18 @@ const pitfalls: [string, string][] = [
   ["Stage tables", "The API returns table only for Source nodes. Building the name from table alone gives names like CONTOSO_DW.STAGING.None for every table the job builds."],
   ["Case", "Don't upper-case the names. Coalesce quotes identifiers in its SQL, so the names it returns are already exactly how Snowflake stores them."],
   ["Account", "The namespace must be the account Datadog's Snowflake integration is connected to, in orgname-accountname form. If another tool names the account differently, add it as a custom alias URL in the integration."],
-  ["Steps inside a job", "The task reads RAW and writes STAGING and MART, so Datadog draws the STAGING tables as outputs of the task rather than as inputs of CUSTOMER_ORDERS. Showing each node as its own step needs an OpenLineage job per Coalesce node."],
+  ["Steps inside a job", "The task reads RAW and writes STAGING and MART, so on the task alone Datadog draws the STAGING tables as outputs of the task rather than as inputs of CUSTOMER_ORDERS. The provider also reports each Coalesce node as its own OpenLineage job, nested under the task, so the steps can be drawn one by one."],
 ];
 
-const method = `def get_openlineage_facets_on_complete(self, task_instance):
-    from airflow.providers.openlineage.extractors import OperatorLineage
-    from openlineage.client.event_v2 import Dataset, OutputDataset
+const method = `from airflow_provider_coalesce.hooks.coalesce import CoalesceHook
+from airflow_provider_coalesce.lineage import coalesce_lineage
 
-    lineage = coalesce_api.run_lineage(
-        session, self.base_url, token, self.environment_id, self.run_counter
-    )
-    ns = f"snowflake://{lineage['account'].lower()}"
-    return OperatorLineage(
-        inputs=[Dataset(namespace=ns, name=n) for n in lineage["inputs"]],
-        outputs=[OutputDataset(namespace=ns, name=t["name"]) for t in lineage["outputs"]],
+def get_openlineage_facets_on_complete(self, task_instance):
+    return coalesce_lineage(
+        CoalesceHook(coalesce_conn_id="coalesce_default"),
+        environment_id=self.environment_id,
+        run_id=self.run_counter,  # kept in execute
+        task_instance=task_instance,
     )`;
 
 const before = `"run": { "status": "COMPLETE" },
@@ -119,7 +117,7 @@ const after = `"inputs": [
         {steps.map(([name, what]) => <><dt>{name}</dt><dd><Rich text={what} /></dd></>)}
       </dl>
       <figure class="example">
-        <figcaption>The method, shortened. The full version is in <a href={sourceUrl("airflow/dags/contoso_coalesce/coalesce_run_operator.py")}>coalesce_run_operator.py</a> and <a href={sourceUrl("airflow/dags/contoso_coalesce/coalesce_api.py")}>coalesce_api.py</a></figcaption>
+        <figcaption>The method on an operator a team already has, using <a href="https://github.com/kyletaylored/airflow-provider-coalesce">airflow-provider-coalesce</a>, a community provider that grew out of this demo. Its CoalesceRunOperator does the same, and is what contoso_coalesce uses.</figcaption>
         <pre><code>{method}</code></pre>
       </figure>
       <Text as="p" size="sm" variant="secondary">
