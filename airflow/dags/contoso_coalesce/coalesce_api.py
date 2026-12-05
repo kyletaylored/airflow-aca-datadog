@@ -3,6 +3,8 @@
 Start a run: ``POST /scheduler/startRun`` returns ``{"runCounter": n}``. Its status:
 ``GET /scheduler/runStatus?runCounter=n``. Both take a bearer token. startRun
 needs the Snowflake credentials the run uses; here that's a key pair, sent as PEM.
+For lineage, ``run_lineage`` reads the run's results and the environment's nodes
+from ``/api/v1``.
 """
 from __future__ import annotations
 
@@ -108,6 +110,75 @@ def wait_for_run(
     if state != "completed":
         raise CoalesceRunFailed(f"Coalesce run {run_counter} {state}: {status.get('runLink')}")
     return status
+
+
+def run_lineage(session, base_url: str, token: str, environment_id: str, run_id: int) -> dict:
+    """The tables a run read and built, from Coalesce's own graph.
+
+    ``GET /api/v1/runs/{id}/results`` lists the run's nodes (startRun's runCounter is
+    the run's ID). The environment's nodes (``detail=true``) give each one's database,
+    schema and table, and its dependencies by storage location and node name. The
+    outputs are the run's non-Source nodes that completed; the inputs are what those
+    depend on, less the outputs themselves. A Stage node has no ``table``: its table
+    is named after the node. Names are used as Coalesce quotes them in its SQL, so
+    they match Snowflake's case exactly.
+
+    Returns ``{"account", "inputs", "outputs"}``, the tables as DATABASE.SCHEMA.TABLE,
+    each output with the rows the run inserted when Coalesce reports them.
+    """
+    base = base_url.rstrip("/")
+    run = _get(session, f"{base}/api/v1/runs/{run_id}", token)
+    results = _get(session, f"{base}/api/v1/runs/{run_id}/results", token).get("data", [])
+    nodes = list_nodes(session, base, token, environment_id)
+    by_name = {(n.get("locationName"), n.get("name")): n for n in nodes.values()}
+
+    outputs = []
+    for result in results:
+        node = nodes.get(result.get("nodeID"))
+        if not node or node.get("nodeType") == "Source" or result.get("runState") != "complete":
+            continue
+        rows = [q["rowsInserted"] for q in result.get("queryResults", []) if q.get("rowsInserted") is not None]
+        outputs.append((node, sum(rows) if rows else None))
+    output_ids = {node["id"] for node, _ in outputs}
+
+    inputs = {}
+    for node, _ in outputs:
+        for mapping in node.get("metadata", {}).get("sourceMapping", []):
+            for dep in mapping.get("dependencies", []):
+                upstream = by_name.get((dep.get("locationName"), dep.get("nodeName")))
+                if upstream and upstream["id"] not in output_ids:
+                    inputs[upstream["id"]] = upstream
+
+    return {
+        "account": (run.get("userCredentials") or {}).get("snowflakeAccount"),
+        "inputs": sorted(table_name(n) for n in inputs.values()),
+        "outputs": [{"name": table_name(n), "rows": rows} for n, rows in outputs],
+    }
+
+
+def list_nodes(session, base_url: str, token: str, environment_id: str) -> dict:
+    """Every node deployed to the environment, with its metadata, by ID."""
+    nodes, starting_from = {}, None
+    while True:
+        params = {"detail": "true", "limit": 100}
+        if starting_from:
+            params["startingFrom"] = starting_from
+        page = _get(session, f"{base_url.rstrip('/')}/api/v1/environments/{environment_id}/nodes", token, params)
+        for node in page.get("data", []):
+            nodes[node["id"]] = node
+        starting_from = page.get("next")
+        if not starting_from:
+            return nodes
+
+
+def table_name(node: dict) -> str:
+    return f"{node['database']}.{node['schema']}.{node.get('table') or node['name']}"
+
+
+def _get(session, url: str, token: str, params: dict | None = None) -> dict:
+    resp = session.get(url, headers=_headers(token), params=params, timeout=30)
+    _raise_for_status(resp)
+    return resp.json()
 
 
 def _headers(token: str) -> dict:

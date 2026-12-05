@@ -8,13 +8,26 @@ It's separate from the [Postgres data pipeline](data-pipeline-demo.md) and chang
 
 Airflow's OpenLineage provider reports tables only for a task that tells it about them. SQL operators do this by parsing the statements they run. A custom operator does it with `get_openlineage_facets_on_start` or `get_openlineage_facets_on_complete`, or through a registered extractor. An operator that only calls Coalesce's API has no SQL to parse: Coalesce runs the statements on its side. Its task events then have no `inputs` or `outputs`, and no error either, so nothing looks broken.
 
-`CoalesceRunOperator` ([`airflow/dags/contoso_coalesce/coalesce_run_operator.py`](../airflow/dags/contoso_coalesce/coalesce_run_operator.py)) works the same way: it calls `POST /scheduler/startRun` with the job, then polls `GET /scheduler/runStatus` until the run ends. As written, it reports no lineage.
+`CoalesceRunOperator` ([`airflow/dags/contoso_coalesce/coalesce_run_operator.py`](../airflow/dags/contoso_coalesce/coalesce_run_operator.py)) starts the job the same way: it calls `POST /scheduler/startRun`, then polls `GET /scheduler/runStatus` until the run ends.
+
+## The fix: ask Coalesce which tables the run touched
+
+The operator defines `get_openlineage_facets_on_complete`, which the OpenLineage provider calls after the task succeeds. It reads Coalesce's own graph for the run ([`coalesce_api.run_lineage`](../airflow/dags/contoso_coalesce/coalesce_api.py)):
+
+1. `GET /api/v1/runs/{runID}/results` lists the run's nodes and their queries. The `runCounter` that `startRun` returns is the run's ID.
+2. `GET /api/v1/environments/{environmentID}/nodes?detail=true` (paged with `startingFrom`) gives each node's database, schema and table, and its dependencies as storage location and node name.
+3. The task's **outputs** are the run's non-Source nodes that completed, with the rows each inserted. Its **inputs** are the nodes those depend on, less the outputs themselves: here `RAW.CUSTOMERS` and `RAW.ORDERS`. A Stage node has no `table` field; its table is named after the node.
+4. The datasets use the Snowflake provider's naming: namespace `snowflake://<account>`, from the run's own `userCredentials.snowflakeAccount` (or the connection's `account`), and name `DATABASE.SCHEMA.TABLE` as Coalesce quotes it in its SQL, so the case matches Snowflake's.
+
+To copy this into another `CoalesceRunOperator`, keep the run's ID on the operator in `execute` and add the method; nothing else in the DAG changes. The method costs three or so API calls per run, after the run has finished.
+
+What it doesn't show: the steps inside the job. The task reads `RAW.*` and writes `STAGING.*` and `MART.CUSTOMER_ORDERS`, so Datadog draws `STAGING` as outputs of the task rather than as the inputs of `CUSTOMER_ORDERS`. Showing each node as its own step would mean an OpenLineage job per Coalesce node, which is beyond this operator.
 
 ## What the DAG runs
 
 | Task | What it does | Lineage it reports |
 |---|---|---|
-| `run_coalesce_customer_orders` | Starts the Coalesce job and waits for it. The job builds `STAGING.STG_CUSTOMERS` and `STAGING.STG_ORDERS` from `RAW.CUSTOMERS` and `RAW.ORDERS`, then joins them into `MART.CUSTOMER_ORDERS`. | None |
+| `run_coalesce_customer_orders` | Starts the Coalesce job and waits for it. The job builds `STAGING.STG_CUSTOMERS` and `STAGING.STG_ORDERS` from `RAW.CUSTOMERS` and `RAW.ORDERS`, then joins them into `MART.CUSTOMER_ORDERS`. | Inputs `RAW.CUSTOMERS`, `RAW.ORDERS`; outputs `STAGING.STG_CUSTOMERS`, `STAGING.STG_ORDERS`, `MART.CUSTOMER_ORDERS` |
 | `snowflake_lineage_check` | Runs one `CREATE TABLE … AS SELECT` through Airflow's Snowflake connection. | `RAW.ORDERS` → `MART.LINEAGE_CHECK`, named the way OpenLineage names Snowflake tables: namespace `snowflake://<orgname>-<accountname>`, name `CONTOSO_DW.<SCHEMA>.<TABLE>` |
 
 The second task shows the dataset names a fix has to match, using the same connection.
@@ -97,4 +110,4 @@ The Airflow apps get the token as the Variable `coalesce_api_token`, the IDs as 
 
 ## What to look for in Datadog
 
-In Data Jobs Monitoring, the `contoso_coalesce` DAG's `run_coalesce_customer_orders` task completes but has no datasets. `snowflake_lineage_check` has `RAW.ORDERS` as its input and `MART.LINEAGE_CHECK` as its output. Datadog links those to its own Snowflake tables only when its Snowflake integration has the same account, so connect the trial account to Datadog to see the tables joined up.
+In Data Jobs Monitoring, the `contoso_coalesce` DAG's `run_coalesce_customer_orders` task has the two `RAW` tables as inputs and the three tables the job built as outputs, in the same namespace as `snowflake_lineage_check`'s `RAW.ORDERS` → `MART.LINEAGE_CHECK`. The task log has a line `Coalesce run <n> lineage: [...] -> [...]`. Datadog links those to its own Snowflake tables only when its Snowflake integration has the same account, so connect the trial account to Datadog to see the tables joined up.
