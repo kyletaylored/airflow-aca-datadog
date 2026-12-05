@@ -7,8 +7,9 @@ The story:
 run_coalesce_customer_orders starts Coalesce job ``coalesce_job_id`` in environment
 ``coalesce_environment_id`` through Coalesce's API and waits for it. The job builds
 CONTOSO_DW.STAGING.STG_CUSTOMERS and STG_ORDERS from the RAW tables, then joins
-them into MART.CUSTOMER_ORDERS. Coalesce runs that SQL, not Airflow, so the task's
-OpenLineage events have no inputs or outputs (docs/coalesce-lineage-test.md).
+them into MART.CUSTOMER_ORDERS. Coalesce runs that SQL, not Airflow, so the operator
+asks Coalesce which tables the run read and built, and reports those to OpenLineage
+(docs/coalesce-lineage-test.md).
 
 snowflake_lineage_check runs one statement through Airflow's Snowflake connection,
 so OpenLineage reads its tables: it shows the dataset names Datadog expects for

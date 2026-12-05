@@ -126,6 +126,91 @@ def test_a_run_that_outlasts_the_timeout_fails_the_task():
         _wait(session, timeout=30)
 
 
+def _node(node_id, location, name, node_type="Stage", deps=(), table=None):
+    node = {
+        "id": node_id,
+        "name": name,
+        "locationName": location,
+        "database": "CONTOSO_DW",
+        "schema": location,
+        "nodeType": node_type,
+        "metadata": {"sourceMapping": [{"dependencies": [{"locationName": loc, "nodeName": n} for loc, n in deps]}]},
+    }
+    if table:
+        node["table"] = table
+    return node
+
+
+# Shaped like a real run of the demo's job: two sources, two stage nodes, one join.
+NODES = [
+    _node("c", "RAW", "CUSTOMERS", "Source", table="CUSTOMERS"),
+    _node("o", "RAW", "ORDERS", "Source", table="ORDERS"),
+    _node("sc", "STAGING", "STG_CUSTOMERS", deps=[("RAW", "CUSTOMERS")]),
+    _node("so", "STAGING", "STG_ORDERS", deps=[("RAW", "ORDERS")]),
+    _node("co", "MART", "CUSTOMER_ORDERS", deps=[("STAGING", "STG_CUSTOMERS"), ("STAGING", "STG_ORDERS")]),
+]
+RESULTS = [
+    {"nodeID": "c", "runState": "complete", "queryResults": [{"name": "Validating Source Exists"}]},
+    {"nodeID": "o", "runState": "complete", "queryResults": [{"name": "Validating Source Exists"}]},
+    {"nodeID": "sc", "runState": "complete", "queryResults": [{"name": "Truncate"}, {"rowsInserted": 10000}]},
+    {"nodeID": "so", "runState": "complete", "queryResults": [{"rowsInserted": 99}]},
+    {"nodeID": "co", "runState": "complete", "queryResults": [{"rowsInserted": 99}]},
+]
+
+
+class _ApiSession:
+    """Answers GETs by path; the nodes list comes back two at a time."""
+
+    def __init__(self, results=RESULTS, nodes=NODES):
+        self.results, self.nodes, self.calls = results, nodes, []
+
+    def get(self, url, params=None, **kwargs):
+        self.calls.append((url, params))
+        path = url.removeprefix("https://coalesce.test")
+        if path == "/api/v1/runs/7":
+            return _Resp({"id": 7, "userCredentials": {"snowflakeAccount": "myorg-myaccount"}})
+        if path == "/api/v1/runs/7/results":
+            return _Resp({"data": self.results})
+        if path == "/api/v1/environments/2/nodes":
+            ids = [n["id"] for n in self.nodes]
+            start = ids.index(params["startingFrom"]) + 1 if params.get("startingFrom") else 0
+            page = self.nodes[start : start + 2]
+            more = start + 2 < len(self.nodes)
+            return _Resp({"data": page, "next": page[-1]["id"] if more else None})
+        raise AssertionError(f"unexpected GET {url}")
+
+
+def test_run_lineage_reads_tables_from_coalesces_graph():
+    session = _ApiSession()
+    lineage = coalesce_api.run_lineage(session, "https://coalesce.test", "tok", "2", 7)
+    assert lineage == {
+        "account": "myorg-myaccount",
+        "inputs": ["CONTOSO_DW.RAW.CUSTOMERS", "CONTOSO_DW.RAW.ORDERS"],
+        "outputs": [
+            {"name": "CONTOSO_DW.STAGING.STG_CUSTOMERS", "rows": 10000},
+            {"name": "CONTOSO_DW.STAGING.STG_ORDERS", "rows": 99},
+            {"name": "CONTOSO_DW.MART.CUSTOMER_ORDERS", "rows": 99},
+        ],
+    }
+    # Every page of nodes, with their metadata.
+    node_calls = [p for url, p in session.calls if url.endswith("/nodes")]
+    assert len(node_calls) == 3 and all(p["detail"] == "true" for p in node_calls)
+
+
+def test_run_lineage_counts_an_upstream_node_outside_the_job_as_an_input():
+    # A job of just the join: the stage tables it reads are inputs, not outputs.
+    session = _ApiSession(results=[RESULTS[4]])
+    lineage = coalesce_api.run_lineage(session, "https://coalesce.test", "tok", "2", 7)
+    assert lineage["inputs"] == ["CONTOSO_DW.STAGING.STG_CUSTOMERS", "CONTOSO_DW.STAGING.STG_ORDERS"]
+    assert [t["name"] for t in lineage["outputs"]] == ["CONTOSO_DW.MART.CUSTOMER_ORDERS"]
+
+
+def test_run_lineage_leaves_out_nodes_that_didnt_complete():
+    results = [*RESULTS[:4], {**RESULTS[4], "runState": "failed"}]
+    lineage = coalesce_api.run_lineage(_ApiSession(results=results), "https://coalesce.test", "tok", "2", 7)
+    assert "CONTOSO_DW.MART.CUSTOMER_ORDERS" not in [t["name"] for t in lineage["outputs"]]
+
+
 def test_operator_starts_the_job_and_waits(monkeypatch):
     pytest.importorskip("airflow.sdk")
     from types import SimpleNamespace
@@ -154,3 +239,35 @@ def test_operator_starts_the_job_and_waits(monkeypatch):
     assert operator.run_counter == 7
     assert seen["env"] == "2" and seen["job"] == "1" and seen["token"] == "tok"
     assert seen["creds"]["snowflakeKeyPairKey"] == PEM
+
+
+def test_operator_reports_the_runs_tables_to_openlineage(monkeypatch):
+    pytest.importorskip("airflow.providers.openlineage")
+    from contoso_coalesce import coalesce_run_operator as mod
+
+    monkeypatch.setattr(mod.Variable, "get", staticmethod(lambda key: "tok"))
+    monkeypatch.setattr(
+        mod.coalesce_api,
+        "run_lineage",
+        lambda *a: {
+            "account": "MyOrg-MyAccount",
+            "inputs": ["CONTOSO_DW.RAW.ORDERS"],
+            "outputs": [{"name": "CONTOSO_DW.MART.CUSTOMER_ORDERS", "rows": 99}],
+        },
+    )
+    operator = mod.CoalesceRunOperator(
+        task_id="run_coalesce",
+        snowflake_conn_id="contoso_snowflake",
+        environment_id="2",
+        job_id="1",
+        base_url="https://coalesce.test",
+    )
+    assert operator.get_openlineage_facets_on_complete(None).inputs == []  # never ran
+    operator.run_counter = 7
+    lineage = operator.get_openlineage_facets_on_complete(None)
+    assert [(d.namespace, d.name) for d in lineage.inputs] == [
+        ("snowflake://myorg-myaccount", "CONTOSO_DW.RAW.ORDERS")
+    ]
+    (output,) = lineage.outputs
+    assert (output.namespace, output.name) == ("snowflake://myorg-myaccount", "CONTOSO_DW.MART.CUSTOMER_ORDERS")
+    assert output.outputFacets["outputStatistics"].rowCount == 99
