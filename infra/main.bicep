@@ -141,6 +141,9 @@ param snowflakeWarehouse string = 'COALESCE_WH'
 @description('Snowflake database Coalesce builds in.')
 param snowflakeDatabase string = 'CONTOSO_DW'
 
+@description('pip requirement for airflow-provider-coalesce, which contoso_coalesce uses. A commit archive until the package is on PyPI; no spaces, since the image entrypoint splits _PIP_ADDITIONAL_REQUIREMENTS on them.')
+param coalesceProviderPackage string = 'https://github.com/kyletaylored/airflow-provider-coalesce/archive/b0bb3fa5cd8decdcf4dd514d48e1166c529271af.zip'
+
 var suffix = uniqueString(subscription().subscriptionId, resourceGroup().id)
 // Resource tags = the resource group's tags (so ARM updates never strip tags a
 // tag-inheritance policy added) + any RESOURCE_TAGS pairs.
@@ -195,9 +198,15 @@ var mbDatabaseName = 'metabase'
 var mbDbUri = 'postgres://${postgres.properties.fullyQualifiedDomainName}:5432/${mbDatabaseName}?user=metabase&password=${metabasePostgresPassword}&sslmode=require'
 // Coalesce on Snowflake (optional, independent of the Postgres pipeline). The
 // Airflow connection "contoso_snowflake" holds the key: the Snowflake provider
-// reads base64 private_key_content, and CoalesceRunOperator decodes it to the PEM
-// that Coalesce's startRun takes.
+// reads base64 private_key_content, and airflow-provider-coalesce's
+// CoalesceRunOperator decodes it to the PEM that Coalesce's startRun takes. The
+// token is the package's default "coalesce" connection.
 var enableCoalesce = enableCoalesceDemo == 'true' && !empty(coalesceApiToken) && !empty(snowflakeAccount) && !empty(snowflakePrivateKey)
+var coalesceConn = string({
+  conn_type: 'coalesce'
+  host: coalesceBaseUrl
+  password: coalesceApiToken
+})
 var snowflakeConn = string({
   conn_type: 'snowflake'
   login: snowflakeUser
@@ -456,8 +465,7 @@ var airflowEnv = [
 // contoso_coalesce exists only when these are set.
 var coalesceEnvVars = enableCoalesce ? [
   { name: 'AIRFLOW_CONN_CONTOSO_SNOWFLAKE', secretRef: 'contoso-snowflake-conn' }
-  { name: 'AIRFLOW_VAR_COALESCE_API_TOKEN', secretRef: 'coalesce-api-token' }
-  { name: 'AIRFLOW_VAR_COALESCE_BASE_URL', value: coalesceBaseUrl }
+  { name: 'AIRFLOW_CONN_COALESCE_DEFAULT', secretRef: 'coalesce-conn' }
   { name: 'AIRFLOW_VAR_COALESCE_ENVIRONMENT_ID', value: coalesceEnvironmentId }
   { name: 'AIRFLOW_VAR_COALESCE_JOB_ID', value: coalesceJobId }
 ] : []
@@ -513,13 +521,19 @@ func otelServiceEnv(enabled bool, service string, resourceId string, region stri
   { name: 'OTEL_SERVICE_NAME', value: service }
   { name: 'OTEL_RESOURCE_ATTRIBUTES', value: 'cloud.provider=azure,cloud.platform=azure.container_apps,cloud.resource_id=${resourceId},cloud.region=${region},deployment.environment=${ddEnv},deployment.environment.name=${ddEnv},service.version=${version},service.namespace=airflow${git}' }
 ] : []
-// Components that make ARM calls (the scheduler runs the operator's tasks, the
-// triggerer polls) get `requests` instrumentation, so each call is a span under
-// the task's worker.*/trigger.* span. Installed at startup by the image
-// entrypoint; pinned to the image's OTel SDK (1.45.2 <-> 0.66b2).
-var httpTracingEnv = enableDatadog ? [
-  { name: '_PIP_ADDITIONAL_REQUIREMENTS', value: 'opentelemetry-instrumentation-requests==0.66b2' }
-] : []
+// Packages the image entrypoint installs at startup (_PIP_ADDITIONAL_REQUIREMENTS,
+// split on spaces). Components that make ARM calls (the scheduler runs the
+// operator's tasks, the triggerer polls) get `requests` instrumentation, so each
+// call is a span under the task's worker.*/trigger.* span; pinned to the image's
+// OTel SDK (1.45.2 <-> 0.66b2). The Coalesce provider goes where contoso_coalesce
+// is parsed (the DAG processor) and run (the scheduler), and in the triggerer for
+// deferred runs.
+var httpTracingPackages = enableDatadog ? [ 'opentelemetry-instrumentation-requests==0.66b2' ] : []
+var coalescePackages = enableCoalesce ? [ coalesceProviderPackage ] : []
+func pipEnv(packages array) array => empty(packages) ? [] : [
+  { name: '_PIP_ADDITIONAL_REQUIREMENTS', value: join(packages, ' ') }
+]
+var startupPipEnv = pipEnv(concat(httpTracingPackages, coalescePackages))
 // The sample ACA Job's own env: what a job needs to send OpenLineage events
 // straight to Datadog (see airflow/dags/jobs/contoso_store_job.py).
 var jobLineageEnv = enableDatadog ? [
@@ -567,7 +581,7 @@ var airflowSecrets = concat(
   enableMb ? [ { name: 'mb-postgres-password', value: metabasePostgresPassword } ] : [],
   enableCoalesce ? [
     { name: 'contoso-snowflake-conn', value: snowflakeConn }
-    { name: 'coalesce-api-token', value: coalesceApiToken }
+    { name: 'coalesce-conn', value: coalesceConn }
   ] : []
 )
 
@@ -650,7 +664,7 @@ resource airflowScheduler 'Microsoft.App/containerApps@2024-03-01' = {
           // With LocalExecutor every task runs in this container. At 2Gi, the */5 demo DAGs plus a contoso_orders run
           // pushed it past its memory limit, and task processes died without reporting ("task state changed externally").
           resources: { cpu: json('2.0'), memory: '4Gi' }
-          env: concat(airflowEnv, executionApiEnv, otelServiceEnv(enableDatadog, 'airflow-aca-scheduler', '${appIdPrefix}/${namePrefix}-scheduler', location, datadogEnv, airflowServiceVersion, otelGitAttributes), httpTracingEnv)
+          env: concat(airflowEnv, executionApiEnv, otelServiceEnv(enableDatadog, 'airflow-aca-scheduler', '${appIdPrefix}/${namePrefix}-scheduler', location, datadogEnv, airflowServiceVersion, otelGitAttributes), startupPipEnv)
           volumeMounts: sharedVolumeMounts
         }
       ]
@@ -684,7 +698,7 @@ resource airflowTriggerer 'Microsoft.App/containerApps@2024-03-01' = {
           image: airflowImage
           args: [ 'bash', '-c', 'exec airflow triggerer' ]
           resources: { cpu: json('0.5'), memory: '1Gi' }
-          env: concat(airflowEnv, executionApiEnv, otelServiceEnv(enableDatadog, 'airflow-aca-triggerer', '${appIdPrefix}/${namePrefix}-triggerer', location, datadogEnv, airflowServiceVersion, otelGitAttributes), httpTracingEnv)
+          env: concat(airflowEnv, executionApiEnv, otelServiceEnv(enableDatadog, 'airflow-aca-triggerer', '${appIdPrefix}/${namePrefix}-triggerer', location, datadogEnv, airflowServiceVersion, otelGitAttributes), startupPipEnv)
           volumeMounts: sharedVolumeMounts
         }
       ]
@@ -718,7 +732,7 @@ resource airflowDagProcessor 'Microsoft.App/containerApps@2024-03-01' = {
           image: airflowImage
           args: [ 'bash', '-c', 'exec airflow dag-processor' ]
           resources: { cpu: json('0.5'), memory: '1Gi' }
-          env: concat(airflowEnv, executionApiEnv, otelServiceEnv(enableDatadog, 'airflow-aca-dag-processor', '${appIdPrefix}/${namePrefix}-dag-processor', location, datadogEnv, airflowServiceVersion, otelGitAttributes))
+          env: concat(airflowEnv, executionApiEnv, otelServiceEnv(enableDatadog, 'airflow-aca-dag-processor', '${appIdPrefix}/${namePrefix}-dag-processor', location, datadogEnv, airflowServiceVersion, otelGitAttributes), pipEnv(coalescePackages))
           volumeMounts: sharedVolumeMounts
         }
       ]

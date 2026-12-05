@@ -7,9 +7,10 @@ The story:
 run_coalesce_customer_orders starts Coalesce job ``coalesce_job_id`` in environment
 ``coalesce_environment_id`` through Coalesce's API and waits for it. The job builds
 CONTOSO_DW.STAGING.STG_CUSTOMERS and STG_ORDERS from the RAW tables, then joins
-them into MART.CUSTOMER_ORDERS. Coalesce runs that SQL, not Airflow, so the operator
-asks Coalesce which tables the run read and built, and reports those to OpenLineage
-(docs/coalesce-lineage-test.md).
+them into MART.CUSTOMER_ORDERS. Coalesce runs that SQL, not Airflow, so the
+operator, from airflow-provider-coalesce, asks Coalesce which tables the run read
+and built. It reports them on the task, and reports each Coalesce node as its own
+OpenLineage job nested under the task (docs/coalesce-lineage-test.md).
 
 snowflake_lineage_check runs one statement through Airflow's Snowflake connection,
 so OpenLineage reads its tables: it shows the dataset names Datadog expects for
@@ -17,7 +18,8 @@ these Snowflake tables.
 
 Manual-only by default, to save Snowflake trial credits and Coalesce's monthly run
 allowance; set ``AIRFLOW_COALESCE_SCHEDULE`` to a cron to schedule it. Only defined
-when the Coalesce demo is deployed (``AIRFLOW_VAR_COALESCE_API_TOKEN`` set).
+when the Coalesce demo is deployed (the ``coalesce_default`` connection set as
+``AIRFLOW_CONN_COALESCE_DEFAULT``), which also installs the package.
 """
 from __future__ import annotations
 
@@ -38,9 +40,9 @@ FROM CONTOSO_DW.RAW.ORDERS
 LIMIT 10
 """
 
-if os.environ.get("AIRFLOW_VAR_COALESCE_API_TOKEN"):
+if os.environ.get("AIRFLOW_CONN_COALESCE_DEFAULT"):
     from airflow.providers.common.sql.operators.sql import SQLExecuteQueryOperator
-    from contoso_coalesce.coalesce_run_operator import CoalesceRunOperator
+    from airflow_provider_coalesce.operators.coalesce import CoalesceRunOperator
 
     with DAG(
         dag_id="contoso_coalesce",
