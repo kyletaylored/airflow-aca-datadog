@@ -145,6 +145,14 @@ jobs:
           ENABLE_ORDER_STREAM: ${{ vars.ENABLE_ORDER_STREAM }}
           ENABLE_METABASE: ${{ vars.ENABLE_METABASE }}
           METABASE_DB_PASSWORD: ${{ secrets.METABASE_DB_PASSWORD }}
+          # Optional Coalesce-on-Snowflake DAG (docs/coalesce-lineage-test.md).
+          ENABLE_COALESCE_DEMO: ${{ vars.ENABLE_COALESCE_DEMO }}
+          COALESCE_API_TOKEN: ${{ secrets.COALESCE_API_TOKEN }}
+          COALESCE_BASE_URL: ${{ vars.COALESCE_BASE_URL }}
+          COALESCE_ENVIRONMENT_ID: ${{ vars.COALESCE_ENVIRONMENT_ID }}
+          COALESCE_JOB_ID: ${{ vars.COALESCE_JOB_ID }}
+          SNOWFLAKE_ACCOUNT: ${{ vars.SNOWFLAKE_ACCOUNT }}
+          SNOWFLAKE_PRIVATE_KEY: ${{ secrets.SNOWFLAKE_PRIVATE_KEY }}
           # The pipeline identity can't assign roles; the role from the first
           # deploy stays in place.
           ASSIGN_JOBS_ROLE: ${{ vars.ASSIGN_JOBS_ROLE || 'false' }}
@@ -182,9 +190,18 @@ jobs:
             echo "::error::ENABLE_METABASE is true but secret METABASE_DB_PASSWORD is not set on the 'azure' environment."
             exit 1
           fi
+          if [ "$ENABLE_COALESCE_DEMO" = "true" ]; then
+            for name in COALESCE_API_TOKEN SNOWFLAKE_PRIVATE_KEY SNOWFLAKE_ACCOUNT COALESCE_ENVIRONMENT_ID COALESCE_JOB_ID; do
+              eval "value=\${$name}"
+              if [ -z "$value" ]; then
+                echo "::error::ENABLE_COALESCE_DEMO is true but $name is not set on the 'azure' environment."
+                exit 1
+              fi
+            done
+          fi
           # An unset GitHub variable arrives as an empty string. Drop those so
           # the parameter file's ${NAME=default} values apply.
-          for name in DD_SITE DD_ENV DEMO_DAG_SCHEDULE RESOURCE_TAGS TELEMETRY_SIGNALS NAME_PREFIX POSTGRES_LOCATION POSTGRES_ZONE POSTGRES_SKU_NAME POSTGRES_SKU_TIER POSTGRES_MAX_CONNECTIONS ENABLE_DATA_PIPELINE DD_POSTGRES_PASSWORD ENABLE_ORDER_STREAM ENABLE_METABASE METABASE_DB_PASSWORD; do
+          for name in DD_SITE DD_ENV DEMO_DAG_SCHEDULE RESOURCE_TAGS TELEMETRY_SIGNALS NAME_PREFIX POSTGRES_LOCATION POSTGRES_ZONE POSTGRES_SKU_NAME POSTGRES_SKU_TIER POSTGRES_MAX_CONNECTIONS ENABLE_DATA_PIPELINE DD_POSTGRES_PASSWORD ENABLE_ORDER_STREAM ENABLE_METABASE METABASE_DB_PASSWORD ENABLE_COALESCE_DEMO COALESCE_API_TOKEN COALESCE_BASE_URL COALESCE_ENVIRONMENT_ID COALESCE_JOB_ID SNOWFLAKE_ACCOUNT SNOWFLAKE_PRIVATE_KEY; do
             eval "value=\${$name}"
             [ -n "$value" ] || unset "$name"
           done

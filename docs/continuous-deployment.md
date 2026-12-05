@@ -79,18 +79,19 @@ The workflow signs in to Azure with OpenID Connect, so no Azure credential is st
    for name in AZURE_SUBSCRIPTION_ID AZURE_ENV_NAME AZURE_LOCATION AZURE_RESOURCE_GROUP \
                DD_SITE DD_ENV DEMO_DAG_SCHEDULE RESOURCE_TAGS TELEMETRY_SIGNALS NAME_PREFIX \
                POSTGRES_LOCATION POSTGRES_ZONE POSTGRES_SKU_NAME POSTGRES_SKU_TIER \
-               POSTGRES_MAX_CONNECTIONS ENABLE_DATA_PIPELINE ENABLE_ORDER_STREAM ENABLE_METABASE; do
+               POSTGRES_MAX_CONNECTIONS ENABLE_DATA_PIPELINE ENABLE_ORDER_STREAM ENABLE_METABASE \
+               ENABLE_COALESCE_DEMO COALESCE_BASE_URL COALESCE_ENVIRONMENT_ID COALESCE_JOB_ID SNOWFLAKE_ACCOUNT; do
      value=$(azd env get-value "$name" 2>/dev/null) && [ -n "$value" ] &&
        gh variable set "$name" --env azure --repo "$REPO" --body "$value"
    done
    for name in DD_API_KEY POSTGRES_ADMIN_PASSWORD AIRFLOW_ADMIN_PASSWORD AIRFLOW_SECRET_KEY \
-               DD_POSTGRES_PASSWORD METABASE_DB_PASSWORD; do
+               DD_POSTGRES_PASSWORD METABASE_DB_PASSWORD COALESCE_API_TOKEN SNOWFLAKE_PRIVATE_KEY; do
      value=$(azd env get-value "$name" 2>/dev/null) && [ -n "$value" ] &&
        printf '%s' "$value" | gh secret set "$name" --env azure --repo "$REPO"
    done
    ```
 
-   These are all the settings the workflow reads. Anything else falls back to its default on every deploy, so a server you scaled up by hand would be scaled back down, and a custom `POSTGRES_ADMIN_USER` or `AIRFLOW_ADMIN_USER` can't be carried over. The last two secrets are needed only with the optional [data pipeline](data-pipeline-demo.md).
+   These are all the settings the workflow reads. Anything else falls back to its default on every deploy, so a server you scaled up by hand would be scaled back down, and a custom `POSTGRES_ADMIN_USER` or `AIRFLOW_ADMIN_USER` can't be carried over. `DD_POSTGRES_PASSWORD` and `METABASE_DB_PASSWORD` are needed only with the optional [data pipeline](data-pipeline-demo.md), and `COALESCE_API_TOKEN` and `SNOWFLAKE_PRIVATE_KEY` only with the optional [Coalesce lineage test](coalesce-lineage-test.md).
 
 3. **Optional: require approval.** In the repo's Settings → Environments → `azure`, add yourself as a required reviewer. Each deploy then waits for you to approve it.
 
@@ -102,7 +103,7 @@ The workflow signs in to Azure with OpenID Connect, so no Azure credential is st
 
 Things to know:
 
-- **The secrets must keep their original values.** A new Postgres password or Airflow secret key would lock Airflow out of its database and sessions. The workflow fails if any of the four required secrets is missing, or if `ENABLE_DATA_PIPELINE` or `ENABLE_METABASE` is `true` without its password, rather than deploying without them.
+- **The secrets must keep their original values.** A new Postgres password or Airflow secret key would lock Airflow out of its database and sessions. The workflow fails if any of the four required secrets is missing, or if `ENABLE_DATA_PIPELINE`, `ENABLE_METABASE` or `ENABLE_COALESCE_DEMO` is `true` without its secrets, rather than deploying without them.
 - **The pipeline doesn't assign roles.** Contributor can't create role assignments, so the workflow deploys with `ASSIGN_JOBS_ROLE=false`. The managed identity's role from your first `azd up` stays in place.
 - **GitHub variables can't be empty.** A variable you don't set uses the parameter file's default. Because of that, `DEMO_DAG_SCHEDULE` can't be set to manual-only (an empty string) through the pipeline.
 - **Forks and other repos skip the deploy**, because `AZURE_DEPLOY_ENABLED` isn't set there.
