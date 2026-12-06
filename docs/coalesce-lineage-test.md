@@ -105,7 +105,7 @@ azd provision
 
 For [continuous deployment](continuous-deployment.md), copy the same settings to the GitHub `azure` environment: the two secrets `COALESCE_API_TOKEN` and `SNOWFLAKE_PRIVATE_KEY`, and the variables `ENABLE_COALESCE_DEMO`, `SNOWFLAKE_ACCOUNT`, `COALESCE_ENVIRONMENT_ID` and `COALESCE_JOB_ID` (plus `COALESCE_BASE_URL` if the Coalesce org isn't on `app.coalescesoftware.io`).
 
-The Airflow apps get the token and `COALESCE_BASE_URL` as the connection `coalesce_default` (type `coalesce`, the package's default), the IDs as the Variables `coalesce_environment_id` and `coalesce_job_id`, and the Snowflake connection `contoso_snowflake`, which holds the key. The DAG processor, scheduler and triggerer install the package at startup (`_PIP_ADDITIONAL_REQUIREMENTS`), pinned to a commit by the Bicep parameter `coalesceProviderPackage` until it's on PyPI. Coalesce's `startRun` needs the key too: the job runs with the credentials the caller sends.
+The Airflow apps get the token and `COALESCE_BASE_URL` as the connection `coalesce_default` (type `coalesce`, the package's default), the IDs as the Variables `coalesce_environment_id` and `coalesce_job_id`, and the Snowflake connection `contoso_snowflake`, which holds the key. The DAG processor, scheduler and triggerer install the package at startup (`_PIP_ADDITIONAL_REQUIREMENTS`), from PyPI, pinned to a release by the Bicep parameter `coalesceProviderPackage`. Coalesce's `startRun` needs the key too: the job runs with the credentials the caller sends.
 
 ## What to look for in Datadog
 
