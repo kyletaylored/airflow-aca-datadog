@@ -1,6 +1,7 @@
 ---
 import "@datadog/druids/styles.css";
 import "../styles/site.css";
+import { contents } from "../data/contents";
 import { href } from "../lib/site";
 
 interface Props {
@@ -23,6 +24,7 @@ const nav = [
   { label: "Config", to: "config/" },
   { label: "Datadog", to: "tools/" },
 ];
+const here = path.endsWith("/") ? path : `${path}/`;
 ---
 
 <!doctype html>
@@ -89,6 +91,30 @@ const nav = [
               );
             })
           }
+          <details class="contents-menu">
+            <summary>Contents</summary>
+            <div class="contents-panel">
+              <div class="contents-columns">
+                {
+                  contents.map((group) => (
+                    <section>
+                      <p class="contents-title">{group.title}</p>
+                      <ul>
+                        {group.links.map((link) => (
+                          <li>
+                            <a href={href(link.to)} aria-current={here === href(link.to) ? "page" : undefined}>
+                              {link.label}
+                              {link.note && <span class="contents-note">{link.note}</span>}
+                            </a>
+                          </li>
+                        ))}
+                      </ul>
+                    </section>
+                  ))
+                }
+              </div>
+            </div>
+          </details>
           <button class="theme-toggle" type="button" role="switch" aria-checked="false" aria-label="Dark theme">
             <span class="theme-toggle-track" aria-hidden="true">
               <svg class="theme-icon theme-icon-sun" viewBox="0 0 16 16" width="12" height="12">
@@ -115,6 +141,19 @@ const nav = [
       </div>
     </footer>
     <script is:inline>
+      // The Contents menu is a <details>, so it opens without JavaScript; this closes it on Escape or a click elsewhere.
+      (function () {
+        var menu = document.querySelector(".contents-menu");
+        document.addEventListener("click", function (e) {
+          if (menu.open && !menu.contains(e.target)) menu.open = false;
+        });
+        document.addEventListener("keydown", function (e) {
+          if (e.key === "Escape" && menu.open) {
+            menu.open = false;
+            menu.querySelector("summary").focus();
+          }
+        });
+      })();
       (function () {
         var toggle = document.querySelector(".theme-toggle");
         var sync = function () {

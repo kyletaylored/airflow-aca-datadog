@@ -131,6 +131,117 @@
     font-weight: 700;
     background: var(--ui-background-tertiary);
   }
+  /* Contents: every page of the site, grouped, in a panel under the header. */
+  .contents-menu {
+    position: relative;
+  }
+  .contents-menu summary {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 6px 10px;
+    border-radius: 6px;
+    color: var(--ui-text-secondary);
+    font-size: 14px;
+    cursor: pointer;
+    list-style: none;
+  }
+  .contents-menu summary::-webkit-details-marker {
+    display: none;
+  }
+  .contents-menu summary::after {
+    content: "";
+    width: 6px;
+    height: 6px;
+    border-right: 1.5px solid currentColor;
+    border-bottom: 1.5px solid currentColor;
+    transform: translateY(-2px) rotate(45deg);
+  }
+  .contents-menu[open] summary::after {
+    transform: translateY(1px) rotate(-135deg);
+  }
+  .contents-menu summary:hover,
+  .contents-menu[open] summary {
+    background: var(--ui-background-tertiary);
+    color: var(--ui-text);
+  }
+  .contents-menu summary:focus-visible {
+    outline: 2px solid var(--ui-interaction-primary);
+    outline-offset: 2px;
+  }
+  .contents-panel {
+    position: absolute;
+    top: calc(100% + 12px);
+    right: 0;
+    z-index: 6;
+    width: min(760px, calc(100vw - 32px));
+    max-height: calc(100vh - 88px);
+    overflow-y: auto;
+    padding: 20px 20px 2px;
+    border: 1px solid var(--ui-border);
+    border-radius: 10px;
+    background: var(--ui-background);
+    box-shadow: 0 8px 24px rgb(0 0 0 / 16%);
+  }
+  /* Columns on an inner box: under the panel's max-height, they'd spill sideways instead of scrolling. */
+  .contents-columns {
+    columns: 3;
+    column-gap: 24px;
+  }
+  .contents-panel section {
+    break-inside: avoid;
+    padding-bottom: 18px;
+  }
+  .contents-title {
+    margin: 0 0 6px;
+    font-size: 12px;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    color: var(--ui-text-tertiary);
+  }
+  .contents-panel ul {
+    display: grid;
+    gap: 2px;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+  .site-nav .contents-panel a {
+    display: block;
+    padding: 5px 8px;
+    margin: 0 -8px;
+    color: var(--ui-text);
+    line-height: 1.35;
+  }
+  .contents-note {
+    display: block;
+    font-size: 12px;
+    font-weight: 400;
+    color: var(--ui-text-tertiary);
+  }
+  @media (max-width: 760px) {
+    .contents-columns {
+      columns: 2;
+    }
+  }
+  @media (max-width: 560px) {
+    .contents-menu {
+      position: static;
+    }
+    /* Hang the panel from the bottom of the (sticky) header, whose height changes when it wraps. */
+    .contents-panel {
+      top: calc(100% + 8px);
+      left: 16px;
+      right: 16px;
+      width: auto;
+      max-height: calc(100dvh - 120px);
+    }
+    .contents-columns {
+      columns: 1;
+    }
+  }
+
   /* A light/dark switch: sun on the left, moon on the right, and a thumb that
      slides over whichever theme is on. */
   .theme-toggle {
@@ -718,6 +829,14 @@
       white-space: nowrap;
     }
     .site-nav a {
+      padding: 4px 8px;
+      font-size: 13px;
+    }
+    /* Too narrow for the section links and Contents side by side; Contents lists them all. */
+    .site-nav > a {
+      display: none;
+    }
+    .contents-menu summary {
       padding: 4px 8px;
       font-size: 13px;
     }
