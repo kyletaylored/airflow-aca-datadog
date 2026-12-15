@@ -912,6 +912,33 @@
     font-weight: 700;
     color: var(--ui-text-secondary);
   }
+  /* A prompt to copy: wrapped, since it's prose, with a Copy button in its caption. */
+  .prompt-caption {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+  }
+  .copy-button {
+    padding: 3px 10px;
+    border: 1px solid var(--ui-border);
+    border-radius: 6px;
+    background: var(--ui-background);
+    color: var(--ui-text);
+    font: inherit;
+    font-weight: 400;
+    cursor: pointer;
+  }
+  .copy-button:hover {
+    background: var(--ui-background-tertiary);
+  }
+  .copy-button:focus-visible {
+    outline: 2px solid var(--ui-interaction-primary);
+    outline-offset: 2px;
+  }
+  .example pre.prompt {
+    white-space: pre-wrap;
+  }
   .example pre,
   .monitor-code {
     margin: 0;
