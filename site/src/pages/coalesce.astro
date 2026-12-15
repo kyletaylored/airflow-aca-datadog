@@ -77,6 +77,18 @@ const after = `"inputs": [
   { "name": "CONTOSO_DW.STAGING.STG_CUSTOMERS", "outputStatistics": { "rowCount": 10000 } },
   { "name": "CONTOSO_DW.MART.CUSTOMER_ORDERS",  "outputStatistics": { "rowCount": 100057 } }
 ]`;
+
+// The prompt for a coding agent: the provider's own setup steps, plus what Datadog needs on top.
+// Keep the commands in step with the provider's CLI (python -m airflow_provider_coalesce --help).
+const agentPrompt = `Set up airflow-provider-coalesce in this Airflow project, with its lineage going to Datadog Data Jobs Monitoring.
+
+1. Add airflow-provider-coalesce[openlineage] to the project's dependencies and install it. Then run "python -m airflow_provider_coalesce instructions" and follow those instructions.
+2. Send OpenLineage to Datadog with the datadog transport, on every Airflow component that runs tasks: OPENLINEAGE__TRANSPORT__TYPE=datadog, DD_SITE=<our Datadog site>, OPENLINEAGE_NAMESPACE=<environment name>, and DD_API_KEY from our secrets backend. This needs apache-airflow-providers-openlineage 2.7.3 or later.
+3. Make sure no Coalesce task is the last task to finish in its DAG run. If one is, add a short task after it: Data Jobs Monitoring drops a task's tables when its COMPLETE event arrives after the DAG run's.
+4. Name the Snowflake account in orgname-accountname form, the same account our Datadog Snowflake integration is connected to, so the tables join up.
+5. Run "python -m airflow_provider_coalesce check" until nothing fails. After a run, run "python -m airflow_provider_coalesce lineage --environment-id <id> --run-id <run>", and tell me which DAG and task to open in Data Jobs Monitoring.
+
+Ask me before changing deployment config or starting a Coalesce run, and never print or commit secrets.`;
 ---
 
 <Base
@@ -145,6 +157,23 @@ const after = `"inputs": [
     </section>
 
     <section class="lesson">
+      <Text as="h2" size="lg" weight="bold">Set it up with an AI agent</Text>
+      <Text as="p">
+        To set this up in your own Airflow project, paste the prompt below into a coding agent such as Claude Code, Codex or Cursor, opened in the project's repository. The provider ships its setup steps inside the package, so the agent reads the steps for the version it installs. The prompt adds what Datadog needs on top.
+      </Text>
+      <figure class="example">
+        <figcaption class="prompt-caption">
+          <span>Prompt for a coding agent</span>
+          <button class="copy-button" type="button" data-copy="agent-prompt" hidden>Copy</button>
+        </figcaption>
+        <pre class="prompt"><code id="agent-prompt">{agentPrompt}</code></pre>
+      </figure>
+      <Text as="p" size="sm" variant="secondary">
+        Agents that use skills can install the steps ahead of time with <code>npx skills add kyletaylored/airflow-provider-coalesce</code>. The agent checks its own work with <code>python -m airflow_provider_coalesce check</code>, which tests the provider, OpenLineage, the Coalesce token, the environment, the job and the Snowflake credentials without starting a run.
+      </Text>
+    </section>
+
+    <section class="lesson">
       <Text as="h2" size="lg" weight="bold">Try it in the demo</Text>
       <Text as="p">
         The optional contoso_coalesce DAG runs this end to end. It needs a Coalesce workspace (the free tier is enough) on a Snowflake account (a 30-day trial is enough), with the Snowflake account connected to Datadog Data Observability.
@@ -161,4 +190,19 @@ const after = `"inputs": [
       <a href={href("concepts/")}>The concept lessons →</a>
     </nav>
   </article>
+  <script is:inline>
+    // Shown only when the clipboard API is available; the prompt stays selectable either way.
+    (function () {
+      var button = document.querySelector(".copy-button");
+      if (!button || !navigator.clipboard) return;
+      button.hidden = false;
+      button.addEventListener("click", function () {
+        var text = document.getElementById(button.dataset.copy).textContent;
+        navigator.clipboard.writeText(text).then(function () {
+          button.textContent = "Copied";
+          setTimeout(function () { button.textContent = "Copy"; }, 2000);
+        });
+      });
+    })();
+  </script>
 </Base>
